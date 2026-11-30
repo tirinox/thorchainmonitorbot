@@ -31,7 +31,8 @@ from models.memo import ActionType
 from models.mimir import MimirChange, MimirHolder, AlertMimirVoting
 from models.net_stats import AlertNetworkStats
 from models.node_info import NodeSetChanges, NodeInfo, NodeEvent, EventDataSlash, \
-    NodeEventType, EventBlockHeight, EventProviderStatus, EventProviderBondChange, BondProvider, AlertNodeChurn
+    NodeEventType, EventBlockHeight, EventProviderStatus, EventProviderBondChange, BondProvider, AlertNodeChurn, \
+    EventBondYieldSet, EventBondYieldPayout
 from models.pool_info import PoolInfo, PoolChanges, EventPools
 from models.price import AlertPrice, RuneMarketInfo, AlertPriceDiverge
 from models.queue import QueueInfo
@@ -2243,6 +2244,45 @@ class RussianLocalization(BaseLocalization):
     TEXT_BOND_PROVIDER_ALERT_FOR = 'Оповещение для поставщика бонда'
     TEXT_BP_NODE = '⛈️ Нода'
 
+    TEXT_BOND_YIELD_THIS_WALLET = 'этот же кошелек'
+
+    def text_bond_yield_set(self, data: EventBondYieldSet, name_map):
+        percent = self.bond_yield_percent(data.bps)
+        tx_link = f' TX: {self.link_to_tx(data.tx_hash)}' if data.tx_hash else ''
+        if data.error:
+            return (
+                f'❌ Транзакция, меняющая долю выплаты наград на {percent}, {bold("не прошла")}: '
+                f'{code(shorten_text(data.error, 200))}. Ничего не изменилось.{tx_link}'
+            )
+
+        was = ''
+        if data.prev_bps and data.is_changed:
+            prev_target = self.bond_yield_target(data.bond_provider, data.prev_payout_target, name_map)
+            was = f' Было: {self.bond_yield_percent(data.prev_bps)} на {prev_target}.'
+
+        if not data.bps:
+            return f'🔁 Выплата наград {bold("отключена")}: все награды снова идут в бонд.{was}{tx_link}'
+
+        target = self.bond_yield_target(data.bond_provider, data.payout_target, name_map)
+        return (
+            f'💸 Доля выплаты наград изменена: {percent} будущих наград '
+            f'выплачивается на {target}, остальное идет в бонд.{was}{tx_link}'
+        )
+
+    def text_bond_yield_payout(self, event: NodeEvent, name_map):
+        data: EventBondYieldPayout = event.data
+        target = self.bond_yield_target(data.bond_provider, data.payout_target, name_map)
+        usd = f' ({ital(short_dollar(data.payout * event.usd_per_rune))})' if event.usd_per_rune else ''
+        apy_str = f' | APY: {bold(format_percent(data.apy, signed=True))}' if data.apy else ''
+        if data.rebonded > 0:
+            rest = f', {pre(pretty_rune(data.rebonded))} добавлено в бонд'
+        else:
+            rest = ''
+        return (
+            f'💸 Выплата награды: {bold(pretty_rune(data.payout))}{usd} на {target} '
+            f'({self.bond_yield_percent(data.bps)} от награды {pre(pretty_rune(data.reward))}{rest}{apy_str}).'
+        )
+
     def bp_event_duration(self, ev: EventProviderStatus):
         dur = ev.duration
         return f' ({self.seconds_human(dur)} с последнего статуса)' if dur else ''
@@ -2337,6 +2377,10 @@ class RussianLocalization(BaseLocalization):
                 )
             else:
                 award_text = 'нет награды'
+
+            if bp.yield_bps:
+                target = self.bond_yield_target(bp.address, bp.payout_target, name_map)
+                award_text += f', 💸 {self.bond_yield_percent(bp.yield_bps)} наград выплачивается на {target}'
 
             message += (
                 f'└ {i}. {node_link} ← {provided_str}, '

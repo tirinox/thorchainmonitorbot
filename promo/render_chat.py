@@ -3,12 +3,13 @@
 # Also writes <out>.events.json: when each message arrives and its kind, for the sound effects.
 # Usage: python render_chat.py <screenshots dir> <out.mp4>
 # The screenshots are 1.webp 2.webp 3.png 4.webp 5.webp (crops below are pixel boxes in them).
+import io
 import json
 import subprocess
 import sys
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 SRC, OUT = sys.argv[1], sys.argv[2]
 W, H, FPS = 1920, 1080, 30
@@ -101,7 +102,8 @@ SCRIPT += [
     (block('2.webp', (42, 512, 960, 890), (42, 894, 960, 974)), 1.6, None, 'msg'),
     (block('2.webp', (42, 992, 988, 1884), (42, 1888, 988, 1968)), 3.6, 'finished', 'done'),
 ]
-OUTRO, FADE = 4.5, 0.8
+OUTRO, FADE = 6.5, 0.8  # long enough to scan the QR code
+BOT_URL = 'https://t.me/thor_infobot'
 
 HEADER = shot('2.webp').crop((8, 0, 8 + CW, 112))
 INPUT = shot('1.webp').crop((12, 1886, 12 + CW, 1988))
@@ -206,6 +208,26 @@ def caption_image(key):
 CAPS = {k: caption_image(k) for k in CAPTIONS}
 
 
+def qr_card():
+    """A white card with the QR code of the bot (by the qrencode CLI) and its link under it."""
+    png = subprocess.run(['qrencode', '-o', '-', '-t', 'PNG', '-s', '1', '-m', '0', '-l', 'M', BOT_URL],
+                         check=True, capture_output=True).stdout
+    q = Image.open(io.BytesIO(png)).convert('L')
+    q = q.resize((q.width * (360 // q.width),) * 2, Image.NEAREST)
+    q = ImageOps.colorize(q, black=(10, 24, 32), white=(255, 255, 255))
+    pad = 34
+    card = Image.new('RGBA', (q.width + 2 * pad, q.height + 2 * pad + 50), (0, 0, 0, 0))
+    d = ImageDraw.Draw(card)
+    d.rounded_rectangle((0, 0, card.width - 1, card.height - 1), 30, fill=(255, 255, 255, 255))
+    card.paste(q, (pad, pad))
+    d.text((card.width / 2, q.height + pad + 30), BOT_URL.removeprefix('https://'),
+           font=ImageFont.truetype(FONT, 34, index=2), fill=(10, 24, 32), anchor='mm')
+    return card
+
+
+QR = qr_card()
+
+
 def paste_caption(img, key, alpha, dy):
     c = CAPS[key]
     if alpha < 1:
@@ -226,6 +248,15 @@ def frame(t):
     if p < 1 and k > 0:
         paste_caption(img, cap_times[k - 1][1], 1 - p, -30 * p)
     paste_caption(img, key, p, 30 * (1 - p))
+    # outro: the chat dims and the QR code of the bot pops up over it
+    q = ease((t - OUTRO_T - 0.3) / 0.6)
+    if q > 0:
+        img.paste((4, 10, 15), (PX, PY), PANEL_MASK.point(lambda v: int(v * 0.65 * q)))
+        card = QR if q >= 1 else QR.resize((round(QR.width * (0.9 + 0.1 * q)), round(QR.height * (0.9 + 0.1 * q))),
+                                           Image.LANCZOS)
+        if q < 1:
+            card.putalpha(card.getchannel('A').point(lambda v: int(v * q)))
+        img.paste(card, (PX + (PW - card.width) // 2, PY + (PH - card.height) // 2), card)
     if t > TOTAL - FADE:
         img = Image.blend(img, Image.new('RGB', (W, H)), (t - (TOTAL - FADE)) / FADE)
     return img

@@ -43,6 +43,7 @@ from jobs.rapid_recorder import RapidSwapRecorder
 from jobs.ref_memo_cache import RefMemoCache
 from jobs.rune_burn_recorder import RuneBurnRecorder
 from jobs.scanner.limit_detector import LimitSwapDetector
+from jobs.scanner.bond_yield import BondYieldDetector
 from jobs.scanner.native_scan import BlockScanner, BlockStallWatchdog
 from jobs.scanner.runepool import RunePoolEventDecoder
 from jobs.scanner.swap_extractor import SwapExtractorBlock
@@ -512,6 +513,11 @@ class App(WithLogger):
                 bond_provider_tools = PersonalBondProviderNotifier(d)
                 bond_provider_tools.log_events = d.cfg.get('node_info.bond_tools.log_events')
                 churn_detector.add_subscriber(bond_provider_tools)
+                if d.block_scanner:
+                    # Bond Yield: the BONDYIELD txs of a provider and the payouts of its rewards
+                    bond_yield_detector = BondYieldDetector(d)
+                    d.block_scanner.add_subscriber(bond_yield_detector)
+                    bond_yield_detector.add_subscriber(bond_provider_tools)
 
             if achievements_enabled:
                 churn_detector.add_subscriber(achievements)
