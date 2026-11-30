@@ -39,7 +39,8 @@ from models.name import ThorName
 from models.net_stats import NetworkStats, AlertNetworkStats
 from models.node_info import NodeSetChanges, NodeInfo, NodeEventType, NodeEvent, \
     EventBlockHeight, EventDataSlash, EventProviderBondChange, \
-    EventProviderStatus, BondProvider, NetworkNodes, AlertNodeChurn
+    EventProviderStatus, BondProvider, NetworkNodes, AlertNodeChurn, EventBondYieldSet, EventBondYieldPayout, \
+    is_thor_address
 from models.pool_info import PoolInfo, PoolChanges, EventPools
 from models.price import AlertPrice, RuneMarketInfo, AlertPriceDiverge, PriceHolder
 from models.queue import QueueInfo
@@ -3048,11 +3049,69 @@ class BaseLocalization(ABC):  # == English
             for node_address, events in nodes.items():
                 message += f' └ {self.TEXT_BP_NODE} {self.link_to_address(node_address, name_map)}\n'
                 for event in events:
-                    message += f"      └ {self.bond_provider_event_text(event)}\n"
+                    if event.type == NodeEventType.BOND_YIELD_SET:
+                        text = self.text_bond_yield_set(event.data, name_map)
+                    elif event.type == NodeEventType.BOND_YIELD_PAYOUT:
+                        text = self.text_bond_yield_payout(event, name_map)
+                    else:
+                        text = self.bond_provider_event_text(event)
+                    message += f"      └ {text}\n"
 
             message += '\n'
 
         return message
+
+    # ---- Bond Yield: a share of the rewards is paid out to a wallet, not added to the bond ----
+
+    TEXT_BOND_YIELD_THIS_WALLET = 'this wallet'
+
+    def bond_yield_target(self, provider_address, target, name_map):
+        if not target or target == provider_address:
+            return self.TEXT_BOND_YIELD_THIS_WALLET
+        if is_thor_address(target):
+            return self.link_to_address(target, name_map)
+        return f'THORName {code(target)}'
+
+    @staticmethod
+    def bond_yield_percent(bps):
+        return bold(f'{bp_to_percent(bps):g}%')  # 50%, 12.5%
+
+    def text_bond_yield_set(self, data: EventBondYieldSet, name_map):
+        percent = self.bond_yield_percent(data.bps)
+        tx_link = f' TX: {self.link_to_tx(data.tx_hash)}' if data.tx_hash else ''
+        if data.error:
+            return (
+                f'❌ The transaction to set the payout share of the rewards to {percent} {bold("has failed")}: '
+                f'{code(shorten_text(data.error, 200))}. Nothing has changed.{tx_link}'
+            )
+
+        was = ''
+        if data.prev_bps and data.is_changed:
+            prev_target = self.bond_yield_target(data.bond_provider, data.prev_payout_target, name_map)
+            was = f' Before: {self.bond_yield_percent(data.prev_bps)} to {prev_target}.'
+
+        if not data.bps:
+            return f'🔁 The payout of the rewards is {bold("turned off")}: all of them are added to the bond.{was}{tx_link}'
+
+        target = self.bond_yield_target(data.bond_provider, data.payout_target, name_map)
+        return (
+            f'💸 The payout share of the rewards is set: {percent} of the future rewards '
+            f'are paid out to {target}, the rest is added to the bond.{was}{tx_link}'
+        )
+
+    def text_bond_yield_payout(self, event: NodeEvent, name_map):
+        data: EventBondYieldPayout = event.data
+        target = self.bond_yield_target(data.bond_provider, data.payout_target, name_map)
+        usd = f' ({ital(short_dollar(data.payout * event.usd_per_rune))})' if event.usd_per_rune else ''
+        apy_str = f' | APY: {bold(format_percent(data.apy, signed=True))}' if data.apy else ''
+        if data.rebonded > 0:
+            rest = f', {pre(pretty_rune(data.rebonded))} are added to the bond'
+        else:
+            rest = ''
+        return (
+            f'💸 Reward payout: {bold(pretty_rune(data.payout))}{usd} to {target} '
+            f'({self.bond_yield_percent(data.bps)} of the reward of {pre(pretty_rune(data.reward))}{rest}{apy_str}).'
+        )
 
     def bp_event_duration(self, ev: EventProviderStatus):
         dur = ev.duration
@@ -3156,6 +3215,10 @@ class BaseLocalization(ABC):  # == English
                 )
             else:
                 award_text = 'no reward'
+
+            if bp.yield_bps:
+                target = self.bond_yield_target(bp.address, bp.payout_target, name_map)
+                award_text += f', 💸 {self.bond_yield_percent(bp.yield_bps)} of the rewards are paid out to {target}'
 
             message += (
                 f'└ {i}. {node_link} ← {provided_str}, '

@@ -9,7 +9,8 @@ from typing import List, Dict, NamedTuple, Optional, Tuple, Any, Iterator
 
 from semver import VersionInfo
 
-from lib.constants import thor_to_float, float_to_thor, bp_to_float, BLOCKS_PER_YEAR, THOR_BLOCK_TIME
+from lib.constants import thor_to_float, float_to_thor, bp_to_float, BLOCKS_PER_YEAR, THOR_BLOCK_TIME, \
+    THOR_BASIS_POINT_MAX
 from lib.date_utils import now_ts, DAY
 from lib.money import calculate_apy
 from lib.texts import find_country_emoji
@@ -27,6 +28,8 @@ class BondProvider(typing.NamedTuple):
     anticipated_award: float = 0.0
     bond_share: float = 0.0
     fee_rate: float = 0.0  # 0..1
+    yield_bps: int = 0  # Bond Yield: the share of the rewards paid out instead of rebonded, 0..10000
+    payout_target: str = ''  # where it is paid: an address or a THORName; empty is the provider itself
 
 
 @dataclass
@@ -112,6 +115,8 @@ class NodeInfo(BaseModelMixin):
             anticipated_award=anticipated_award,
             bond_share=bond_share,
             fee_rate=fee_rate,
+            yield_bps=int(raw.get('bps', 0) or 0),
+            payout_target=raw.get('payout_target', '') or '',
         )
 
     @classmethod
@@ -532,13 +537,60 @@ class EventProviderBondChange(NamedTuple):
 
     duration_sec: float = 0  # since the last change of this bond
     churn_period_sec: float = 0  # since the previous churn: the reward is earned over it, whatever changed between
+    yield_bps: int = 0  # Bond Yield: this share of the reward was paid out, so the bond grew by the rest only
 
     MIN_APY_PERIOD = DAY  # a churn comes every few days; a shorter period extrapolates to a meaningless APY
 
     @property
     def apy(self):
         if self.prev_bond and self.on_churn and self.churn_period_sec >= self.MIN_APY_PERIOD:
-            apy = calculate_apy(self.prev_bond, self.curr_bond, self.churn_period_sec)
+            rebonded_part = 1.0 - self.yield_bps / THOR_BASIS_POINT_MAX
+            if rebonded_part <= 0:
+                return None  # all the reward is paid out: the bond does not show it
+            reward = (self.curr_bond - self.prev_bond) / rebonded_part
+            apy = calculate_apy(self.prev_bond, self.prev_bond + reward, self.churn_period_sec)
+            if apy < 10_000:
+                return apy
+
+
+def is_thor_address(target: str) -> bool:
+    """A Bond Yield payout target is a THORChain address or a THORName (30 chars at most, so no name is that long)"""
+    return len(target) == 43 and target.startswith('thor1')
+
+
+class EventBondYieldSet(NamedTuple):
+    """A BONDYIELD tx of a bond provider: the share of the future rewards to pay out"""
+    bond_provider: str
+    bps: int
+    payout_target: str = ''  # as it is stored after the tx (as asked, if the tx failed)
+    prev_bps: Optional[int] = None  # None: unknown
+    prev_payout_target: str = ''
+    tx_hash: str = ''
+    error: str = ''  # of a failed tx
+
+    @property
+    def is_changed(self):
+        return self.prev_bps is None or (self.prev_bps, self.prev_payout_target) != (self.bps, self.payout_target)
+
+
+class EventBondYieldPayout(NamedTuple):
+    """A reward at a churn, a part of it paid out by Bond Yield"""
+    bond_provider: str
+    payout: float  # Rune, paid out to the target
+    rebonded: float  # Rune, the rest of the reward, added to the bond
+    bps: int
+    payout_target: str = ''
+    bond: float = 0.0  # of the provider before the reward, 0 if unknown
+    churn_period_sec: float = 0
+
+    @property
+    def reward(self):
+        return self.payout + self.rebonded
+
+    @property
+    def apy(self):
+        if self.bond > 0 and self.churn_period_sec >= EventProviderBondChange.MIN_APY_PERIOD:
+            apy = calculate_apy(self.bond, self.bond + self.reward, self.churn_period_sec)
             if apy < 10_000:
                 return apy
 
@@ -575,6 +627,8 @@ class NodeEventType:
     FEE_CHANGE = 'fee_change'
     BOND_CHANGE = 'bond_change'
     BP_PRESENCE = 'bp_presence'
+    BOND_YIELD_SET = 'bond_yield_set'
+    BOND_YIELD_PAYOUT = 'bond_yield_payout'
 
 
 class NodeEvent(NamedTuple):

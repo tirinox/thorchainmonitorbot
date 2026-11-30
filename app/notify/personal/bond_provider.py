@@ -1,13 +1,14 @@
 import json
 from collections import defaultdict
 from contextlib import suppress
+from typing import List
 
 from comm.localization.eng_base import BaseLocalization
 from lib.date_utils import now_ts
 from lib.db import DB
 from lib.depcont import DepContainer
 from models.node_info import NodeSetChanges, NodeInfo, EventNodeFeeChange, \
-    NodeEvent, NodeEventType, EventProviderBondChange, EventProviderStatus
+    NodeEvent, NodeEventType, EventProviderBondChange, EventProviderStatus, is_thor_address
 from models.node_watchers import UserWatchlist
 from .base import BasePersonalNotifier
 
@@ -43,7 +44,12 @@ class PersonalBondProviderNotifier(BasePersonalNotifier):
     def _should_notify_node_status(self, rune_bond: float) -> bool:
         return rune_bond >= self.min_provider_bond_to_notify
 
-    async def on_data(self, sender, data: NodeSetChanges):
+    async def on_data(self, sender, data):
+        if isinstance(data, list):
+            await self._on_bond_yield_events(data)
+            return
+
+        data: NodeSetChanges
         if not data.is_empty and self.log_events:
             self.logger.info(f'NodeSetChanges: {data.count_of_changes} changes')
 
@@ -69,6 +75,21 @@ class PersonalBondProviderNotifier(BasePersonalNotifier):
         self.logger.info(f'Total: {len(events)} events affecting {len(addresses)} addresses')
 
         await self.group_and_send_messages(addresses, events, msg_type='personal:bond_provider')
+
+    async def _on_bond_yield_events(self, events: List[NodeEvent]):
+        """From BondYieldDetector: the BONDYIELD txs and the payouts found in a block"""
+        events = [
+            ev for ev in events
+            if ev.type != NodeEventType.BOND_YIELD_PAYOUT or ev.data.payout >= self.min_bond_delta_to_react
+        ]
+        addresses = {address for ev in events for address in self._addresses_of_event(ev)}
+        await self.group_and_send_messages(addresses, events, msg_type='personal:bond_provider')
+
+    @staticmethod
+    def _addresses_of_event(ev: NodeEvent):
+        yield ev.data.bond_provider
+        if ev.type == NodeEventType.BOND_YIELD_PAYOUT and is_thor_address(ev.data.payout_target):
+            yield ev.data.payout_target  # the wallet that gets the payout is told too
 
     async def _handle_fee_events(self, data: NodeSetChanges):
         fee_events = list(self._extract_fee_changes(data))
@@ -232,6 +253,7 @@ class PersonalBondProviderNotifier(BasePersonalNotifier):
                     EventProviderBondChange(
                         provider, prev_bond, curr_bond, on_churn=just_churned,
                         duration_sec=duration_sec, churn_period_sec=churn_period_sec,
+                        yield_bps=prev_providers[provider].yield_bps,  # the share that was in force at the churn
                     )
                 ))
 
@@ -268,4 +290,4 @@ class PersonalBondProviderNotifier(BasePersonalNotifier):
         return loc.notification_text_bond_provider_alert(bp_to_node_to_event, name_map)
 
     def get_users_from_event(self, ev, address_to_user):
-        return address_to_user.get(ev.data.bond_provider)
+        return {user for address in self._addresses_of_event(ev) for user in address_to_user.get(address) or []}
