@@ -140,8 +140,10 @@ class PriceHolder(INotified):
             self.update_pools(data)
             logging.info(f'Fresh rune price is ${self.usd_per_rune:.3f}, {len(self.pool_info_map)} total pools')
 
-    def __init__(self, stable_coins=None):
+    def __init__(self, stable_coins=None, paused_chains=()):
         super().__init__()
+        # chains with trading off: their pools are frozen, so their stable coins do not price RUNE
+        self.paused_chains = set(paused_chains)
         self.usd_per_rune = 1.0  # weighted across multiple stable coin pools
         self.btc_per_rune = 0.000001
         self.pool_info_map: PoolInfoMap = {}
@@ -155,7 +157,10 @@ class PriceHolder(INotified):
         return c in self.stable_coins
 
     def calculate_rune_price_here(self, pool_map: PoolInfoMap) -> float:
-        return self.calculate_rune_price(self.stable_coins, pool_map)
+        paused = getattr(self, 'paused_chains', None)
+        live = [s for s in self.stable_coins if s.split('.', 1)[0] not in paused] if paused else self.stable_coins
+        # all stable coin chains paused: a stale price beats none
+        return self.calculate_rune_price(live, pool_map) or self.calculate_rune_price(self.stable_coins, pool_map)
 
     @staticmethod
     def calculate_rune_price(stable_coins, pool_map: PoolInfoMap) -> Optional[float]:

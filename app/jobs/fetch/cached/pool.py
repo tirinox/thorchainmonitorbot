@@ -60,7 +60,8 @@ class PoolCache(CachedDataSource[PriceHolder]):
         # sometimes clear the cache
         await self.automatic_clear()
 
-        ph = PriceHolder(self.stable_coins)
+        paused = [c for c, info in self.deps.chain_info.state_dict.items() if info.trading_paused]
+        ph = PriceHolder(self.stable_coins, paused_chains=paused)
         ph.update_pools(current_pools)
         return ph
 

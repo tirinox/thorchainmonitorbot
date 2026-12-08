@@ -564,7 +564,8 @@ class App(WithLogger):
             notifier_trade_halt = TradingHaltedNotifier(d)
             d.fetcher_chain_state.add_subscriber(notifier_trade_halt)
             notifier_trade_halt.add_subscriber(d.alert_presenter)
-            tasks.append(d.fetcher_chain_state)
+        # always: the chain states also feed the RUNE price (paused chains), the swap tracker and the cards
+        tasks.append(d.fetcher_chain_state)
 
         if d.cfg.get('upgrade_proposals.enabled', True):
             fetcher_upgrade_proposals = UpgradeProposalsFetcher(d)
