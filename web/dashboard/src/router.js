@@ -8,6 +8,7 @@ const routes = [
     {path: '/jobs/:id/edit', name: 'job-edit', component: () => import('./views/JobEditView.vue'), props: true, meta: {title: 'Edit job'}},
     {path: '/achievements', name: 'achievements', component: () => import('./views/AchievementsView.vue'), meta: {title: 'Achievements'}},
     {path: '/thresholds', name: 'thresholds', component: () => import('./views/ThresholdsView.vue'), meta: {title: 'Swap thresholds'}},
+    {path: '/halts', name: 'halts', component: () => import('./views/HaltsView.vue'), meta: {title: 'Network halts'}},
     {path: '/calendar', name: 'calendar', component: () => import('./views/CalendarView.vue'), meta: {title: 'Calendar'}},
     {path: '/logs', name: 'logs', component: () => import('./views/LogsView.vue'), meta: {title: 'Scheduler logs'}},
     {path: '/flags', name: 'flags', component: () => import('./views/FlagsView.vue'), meta: {title: 'Bot settings'}},
