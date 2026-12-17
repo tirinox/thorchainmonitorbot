@@ -132,6 +132,8 @@ html, body {
     .nav {
         flex-direction: row;
         padding: 0;
+        min-width: 0;
+        overflow-x: auto;
     }
 
     .content {

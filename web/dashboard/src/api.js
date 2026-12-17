@@ -99,6 +99,9 @@ export const api = {
     // direction: 'BTC.BTC>ETH.ETH'; null drops the bars of all directions
     resetThresholds: (direction) => request('POST', '/thresholds/reset', {body: {direction: direction || null}}),
 
+    // the halt mimirs of THORChain; `syncing`: the history is still being loaded from the node
+    halts: (days) => request('GET', '/halts', {query: {days}}),
+
     logs: (filters) => request('GET', '/logs', {query: filters}),
 
     summary: () => request('GET', '/summary'),

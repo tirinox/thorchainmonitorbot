@@ -270,6 +270,7 @@ served by nginx at **`/dashboard/`** behind basic auth. It talks to the bot only
   upcoming posts with collision warnings.
 - **Run now** — in three modes: *normal* (real post), *preview* (render without sending), or *test* (post only
   to `broadcasting.test_channels`). Previews and test sends never touch the "previous state" used by real alerts.
+- **Network halts** — a timeline of every THORChain halt mimir, with the number and duration of the halts.
 - **Live updates** — the bot publishes events to Redis (`Dashboard:Events`), streamed to the browser over SSE.
 - **Flags** — toggle feature flags (`Flagship`) at runtime.
 - **Activity** — audit log of every change with the acting user; deleted jobs and flag changes can be restored.

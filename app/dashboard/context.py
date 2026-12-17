@@ -3,6 +3,7 @@ import logging
 
 from dashboard.audit import AuditLog
 from dashboard.events import EventHub
+from dashboard.halts import HaltHistory
 from dashboard.runs import RunManager
 from jobs.achievement.notifier import AchievementsSettings
 from lib.depcont import DepContainer
@@ -42,6 +43,7 @@ class DashboardContext:
         self.events = EventHub(d.db)
         self.runs = RunManager(d.pub_scheduler, d.db)
         self.audit = AuditLog(d.db)
+        self.halts = HaltHistory(d)
 
         # read once: a key missing from the config is reported on every read
         self.achievement_settings = AchievementsSettings.load(d.cfg)
@@ -77,5 +79,6 @@ class DashboardContext:
 
     async def close(self):
         await self.runs.close()
+        await self.halts.close()
         await self.events.stop()
         await self.app.close()

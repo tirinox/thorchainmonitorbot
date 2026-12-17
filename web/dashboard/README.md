@@ -60,6 +60,15 @@ http://localhost:8501/dashboard/.
   preview. Modes: `next` (the next milestone), `last` (the saved record), `value` (any value of the metric).
   Nothing is sent and the records are not touched.
 
+## Network halts
+
+- `GET /api/halts?days=7` (up to 30) returns a row per halt mimir that was on in the period: its intervals, the
+  number of halts, the time halted, the median and the longest halt, the median run between halts, and who changed
+  it (a node address, or `auto` for the solvency checker and the slasher of THORChain).
+- The history comes from the events of the RPC node (`app/dashboard/halts.py`), exact to the block. The first visit
+  loads a month in the background: the answer has `syncing: true` until it is there. Then it is kept in Redis.
+- The page: a timeline with a line per key (`HaltTimeline.vue`), halts per day, a table. Filters are in the URL.
+
 ## Status page and activity log
 
 - `GET /api/summary` runs the health checks shown on the home page (`app/dashboard/services/summary.py`):
