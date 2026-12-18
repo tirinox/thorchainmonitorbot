@@ -604,6 +604,11 @@ chain_halt_state:
   max_hits_before_cd: 5
   # How long a halt is remembered and shown as a yellow "recent incident" mark on the infographic
   recent_incident_window: 2h
+  # A halt is posted only when it has lasted halt_delay, a resume when it has lasted resume_delay:
+  # a chain that flaps back within the delay is not posted at all. The flag "public:chain_halt:delay"
+  # (dashboard, Flags; on by default) switches the delay off: then every change is posted at once.
+  halt_delay: 30m
+  resume_delay: 15m
 
 
 best_pools:
