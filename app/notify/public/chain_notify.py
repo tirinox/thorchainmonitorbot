@@ -1,6 +1,6 @@
 import json
 import random
-from typing import Dict, NamedTuple, List, Optional
+from typing import Dict, NamedTuple, List, Optional, Tuple
 
 from api.aionode.types import ThorChainInfo
 from lib.cooldown import Cooldown
@@ -14,6 +14,27 @@ from models.chains import ChainAspect, AspectState, ChainAspectStatus, ChainStat
 class AlertChainHalt(NamedTuple):
     changed_chains: List[ThorChainInfo]
     status_table: Optional[ChainStatusTable] = None
+
+
+class HaltDebounce(NamedTuple):
+    halted: bool  # the state the channels were last told of
+    since: float = 0.0  # when the chain left that state (0: it has not)
+
+
+def debounce_halt(rec: Optional[HaltDebounce], halted: bool, now: float,
+                  halt_delay: float, resume_delay: float) -> Tuple[HaltDebounce, bool]:
+    """
+    A halt is told of only when it has lasted `halt_delay`, a resume when it has lasted `resume_delay`:
+    a chain that flaps back within the delay is not posted at all. Returns the new record and whether to post.
+    """
+    if rec is None:  # first sight: nothing to compare with
+        return HaltDebounce(halted), False
+    if halted == rec.halted:
+        return HaltDebounce(halted), False
+    since = rec.since or now
+    if now - since >= (halt_delay if halted else resume_delay):
+        return HaltDebounce(halted), True
+    return HaltDebounce(rec.halted, since), False
 
 
 class ChainIncidentTracker(WithLogger):
@@ -98,8 +119,15 @@ class TradingHaltedNotifier(INotified, WithDelegates, WithLogger):
         self.max_hits_before_cd = self.deps.cfg.as_int('chain_halt_state.max_hits_before_cd', 5)
         recent_window = self.deps.cfg.as_interval('chain_halt_state.recent_incident_window', 2 * HOUR)
         self.incident_tracker = ChainIncidentTracker(deps, recent_window)
+        self.halt_delay = self.deps.cfg.as_interval('chain_halt_state.halt_delay', 30 * MINUTE)
+        self.resume_delay = self.deps.cfg.as_interval('chain_halt_state.resume_delay', 15 * MINUTE)
         self.logger.info(f'Chain Halt cooldown: {self.cooldown_sec} sec, max hits: {self.max_hits_before_cd}, '
-                         f'recent incident window: {recent_window} sec')
+                         f'recent incident window: {recent_window} sec, '
+                         f'delay: halt {self.halt_delay} sec, resume {self.resume_delay} sec '
+                         f'(flag "{self.FLAG_DELAY}")')
+
+    # the delay is switched off from the dashboard (Flags); off, every change is posted at once
+    FLAG_DELAY = 'public:chain_halt:delay'
 
     def _dbg_randomize_chain_dic_halted(self, data: Dict[str, ThorChainInfo]):
         for item in data.values():
@@ -174,18 +202,29 @@ class TradingHaltedNotifier(INotified, WithDelegates, WithLogger):
     async def on_data(self, sender, data: Dict[str, ThorChainInfo]):
         # data = self._dbg_randomize_chain_dic_halted(data)
 
-        changed_chains = []
+        if await self.deps.flagship.is_flag_set(self.FLAG_DELAY):
+            halt_delay, resume_delay = self.halt_delay, self.resume_delay
+        else:
+            halt_delay = resume_delay = 0
+
+        db = await self.deps.db.get_redis()
+        saved = await db.hgetall(self.KEY_HALT_ANNOUNCED) or {}
+        now = now_ts()
+        changed_chains, updates = [], {}
 
         for chain, new_info in data.items():
             new_info: ThorChainInfo
-            if new_info.is_ok:
-                old_info = await self._get_saved_chain_state(chain)
-                if old_info and old_info.is_ok:
-                    if old_info.halted != new_info.halted:
-                        if await self._can_notify_on_chain(chain):
-                            changed_chains.append(new_info)
+            if not new_info.is_ok:
+                continue
+            old_rec = self._parse_record(saved.get(chain))
+            rec, publish = debounce_halt(old_rec, new_info.halted, now, halt_delay, resume_delay)
+            if publish and await self._can_notify_on_chain(chain):
+                changed_chains.append(new_info)
+            if rec != old_rec:
+                updates[chain] = json.dumps(list(rec))
 
-                await self._save_chain_state(new_info)
+        if updates:
+            await db.hset(self.KEY_HALT_ANNOUNCED, mapping=updates)
 
         # this also keeps the incident history up to date, so it must run on every tick
         status_table = await self.build_status_table(data, changed_chains)
@@ -198,26 +237,13 @@ class TradingHaltedNotifier(INotified, WithDelegates, WithLogger):
                 chain_info: ThorChainInfo
                 await self._make_spam_control(chain_info.chain).do()
 
-    KEY_CHAIN_HALTED = 'Chain:LastInfo'
+    # chain -> [halted, since]: the halt state last posted and since when the chain is out of it
+    KEY_HALT_ANNOUNCED = 'Chain:HaltAnnounced'
 
-    async def _get_saved_chain_state(self, chain):
-        if not chain:
-            self.logger.error('no "chain"!')
-            return
-
-        db = await self.deps.db.get_redis()
-        raw_data = await db.hget(self.KEY_CHAIN_HALTED, chain)
+    @staticmethod
+    def _parse_record(raw) -> Optional[HaltDebounce]:
         try:
-            j = json.loads(raw_data)
-            return ThorChainInfo.from_json(j)
+            halted, since = json.loads(raw)
+            return HaltDebounce(bool(halted), float(since))
         except (TypeError, ValueError):
             return None
-
-    async def _save_chain_state(self, c: ThorChainInfo):
-        if not c or not c.chain:
-            self.logger.error('empty Chain Info')
-            return
-
-        data = json.dumps(c._asdict())
-        db = await self.deps.db.get_redis()
-        await db.hset(self.KEY_CHAIN_HALTED, c.chain, data)
